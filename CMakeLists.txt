@@ -5,27 +5,35 @@ IF(WIN32)
 	SET(VCPKG_TARGET_TRIPLET "x64-windows-static")
 ENDIF()
 
-PROJECT( MegaGlest )
+PROJECT( MegaGlest LANGUAGES CXX C)
 
-# This helps prevent certain errors such as what's mentioned in
-# https://github.com/MegaGlest/megaglest-source/pull/300
-# and also some consider it good practice to specify a standard
-#
-# https://cmake.org/cmake/help/v3.7/prop_tgt/CXX_STANDARD.html?highlight=cxx_standard
-set(CMAKE_CXX_STANDARD 11)
+# add additional CMake modules
+MESSAGE(STATUS "=====================================================================")
+MESSAGE(STATUS "CMAKE_SOURCE_DIR = ${CMAKE_SOURCE_DIR}")
+list(APPEND CMAKE_MODULE_PATH ${CMAKE_SOURCE_DIR}/mk/cmake/Modules)
+
+INCLUDE(CheckCXXCompilerFlag)
+INCLUDE(CheckCXXSourceRuns)
+INCLUDE(CheckCCompilerFlag)
+
+set(CMAKE_CXX_STANDARD 26)
+set(CMAKE_CXX_STANDARD_REQUIRED OFF)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-if(NOT CMAKE_C_COMPILER_LAUNCHER)
-    find_program(CCACHE_PROGRAM ccache)
-    if(CCACHE_PROGRAM)
-        set(CMAKE_C_COMPILER_LAUNCHER ${CCACHE_PROGRAM} CACHE STRING "C Compiler Launcher" FORCE)
-        set(CMAKE_CXX_COMPILER_LAUNCHER ${CCACHE_PROGRAM} CACHE STRING "CXX Compiler Launcher" FORCE)
-        message("ccache found and it will be used for compiling")
-    else()
-        message("ccache not found")
-    endif()
-endif()
-
+OPTION(BUILD_MEGAGLEST_MODEL_IMPORT_EXPORT_TOOLS "Build model import/export tools" ON)
+OPTION(BUILD_MEGAGLEST_MODEL_VIEWER "Build model viewer" ON)
+OPTION(BUILD_MEGAGLEST_MAP_EDITOR "Build map editor" ON)
+OPTION(BUILD_MEGAGLEST "Build MegaGlest" ON)
+OPTION(BUILD_MEGAGLEST_TESTS "Build MegaGlest Unit Tests" OFF)
+OPTION(INCLUDE_DATA "Include Game Data in build. If true but no data present, data will be skipped." ON)
+OPTION(WANT_SINGLE_INSTALL_DIRECTORY "Use single install directory for everything. It is useful for example for MacOS cpack bundles." OFF)
+OPTION(WANT_APPIMAGE "Enable AppImage compatibility" ON)
+OPTION(WANT_STATIC_LIBS "Builds as many static libs as possible." OFF)
+OPTION(WANT_USE_OpenSSL "Use libOpenSSL during CURL linking." ON)
+OPTION(WANT_USE_FriBiDi "Enable libFriBIDi support." ON)
+OPTION(WANT_USE_GoogleBreakpad "Enable GoogleBreakpad support." ON)
+OPTION(WANT_USE_STREFLOP "Use the library streflop." ON)
+OPTION(WANT_USE_XercesC "Enable libXercesC support." OFF)
 #SET(CMAKE_VERBOSE_MAKEFILE ON)
 
 #
@@ -43,12 +51,123 @@ IF(NOT MSVC)
 
 	SET_PROPERTY(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS None Debug Release RelWithDebInfo MinSizeRel)
 ENDIF()
+IF(UNIX AND NOT "${CMAKE_SYSTEM_NAME}" STREQUAL "Linux")
+	OPTION(WANT_DEPRECATION_WARNINGS "Want to see warnings related with deprecated code parts." OFF)
+	# We don't wanna see bug reports with deprecation warnings from OSes where game isn't
+	# actively developed, and where usually those warnings can make "make log" completely unreadable.
+	# Main targets are: bsd and macos
+
+	MARK_AS_ADVANCED(CLEAR wxWidgets_CONFIG_EXECUTABLE)
+	# This variable may be sometimes necessary to set manually.
+ELSE()
+	OPTION(WANT_DEPRECATION_WARNINGS "Want to see warnings related with deprecated code parts." ON)
+ENDIF()
+IF(NOT WANT_DEPRECATION_WARNINGS)
+	ADD_COMPILE_OPTIONS(-Wno-deprecated)
+	ADD_COMPILE_OPTIONS(-Wno-deprecated-declarations)
+ENDIF()
+MARK_AS_ADVANCED(WANT_DEPRECATION_WARNINGS)
+
 
 IF(NOT CMAKE_VERSION VERSION_LESS "3.1")
     cmake_policy(SET CMP0054 NEW)
 ENDIF()
 
-IF(MSVC)
+IF(CMAKE_BUILD_TYPE)
+	IF(CMAKE_CROSSCOMPILING)
+		MESSAGE(STATUS "Build type: ${CMAKE_BUILD_TYPE} Cross")
+	ELSE()
+		MESSAGE(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
+	ENDIF()
+ENDIF()
+
+MESSAGE(STATUS "${CMAKE_HOST_SYSTEM_NAME} ${CMAKE_HOST_SYSTEM_PROCESSOR} ${CMAKE_CXX_COMPILER_ID}/${CMAKE_CXX_COMPILER_FRONTEND_VARIANT} ${CMAKE_CXX_COMPILER_VERSION} => ${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR} ${CMAKE_CXX_COMPILER_ID}/${CMAKE_CXX_COMPILER_FRONTEND_VARIANT} ${CMAKE_CXX_COMPILER_VERSION}")
+
+if(DEFINED ENV{CFLAGS})
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} $ENV{CFLAGS}")
+endif()
+
+if(DEFINED ENV{CXXFLAGS})
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} $ENV{CXXFLAGS}")
+endif()
+
+IF(NOT WANT_APPIMAGE)
+	MESSAGE(STATUS "**Disable appimage code.")
+	ADD_COMPILE_DEFINITIONS(NO_APPIMAGE)
+ELSEIF((NOT INCLUDE_DATA OR NOT EXISTS "${PROJECT_SOURCE_DIR}/data/glest_game/CMakeLists.txt") AND "${CMAKE_SYSTEM_NAME}" STREQUAL "Linux")
+	MESSAGE(STATUS "**AppImage compatiblity + nodata wanted. Adding flag \"APPIMAGE_NODATA\".")
+	ADD_COMPILE_DEFINITIONS(APPIMAGE_NODATA)
+ENDIF()
+
+IF(CMAKE_CXX_COMPILER_FRONTEND_VARIANT MATCHES "GNU|AppleClang")
+	SET(CMAKE_COMPILER_IS_GNUCXX "YES")
+	ADD_COMPILE_DEFINITIONS(UNICODE)
+	SET(PIC_FLAG "${PIC_FLAG} -fPIC")
+	IF(WANT_STATIC_LIBS AND "${CMAKE_SIZEOF_VOID_P}" EQUAL "8")
+		# CMAKE_SIZEOF_VOID_P=8 => 64bit
+		ADD_COMPILE_OPTIONS("${PIC_FLAG}")
+	ENDIF()
+	IF(NOT CMAKE_CROSSCOMPILING)
+		ADD_COMPILE_OPTIONS(-march=native)
+		IF(CMAKE_SYSTEM_PROCESSOR MATCHES "x64|x86_64|AMD64|amd64")
+			CHECK_CXX_COMPILER_FLAG("-mfpmath=sse" COMPILER_SUPPORTS_FPMATH_SSE)
+			IF(COMPILER_SUPPORTS_FPMATH_SSE)
+				ADD_COMPILE_OPTIONS(-mfpmath=sse)
+			ENDIF()
+		ELSEIF(CMAKE_SYSTEM_PROCESSOR MATCHES "ppc|powerpc")
+			CHECK_CXX_COMPILER_FLAG("-mfpmath=altivec" COMPILER_SUPPORTS_FPMATH_ALTIVEC)
+			IF(COMPILER_SUPPORTS_FPMATH_ALTIVEC)
+				ADD_COMPILE_OPTIONS(-mfpmath=altivec)
+			ENDIF()
+		ENDIF()
+	ENDIF()
+	IF(CMAKE_CXX_COMPILER_ID MATCHES "(Apple)?Clang")
+		## Compiler flags, CPACK configuration and other Apple specific code.
+		IF(APPLE)
+			include(${PROJECT_SOURCE_DIR}/mk/macos/CMakeLists.txt)
+		ENDIF(APPLE)
+		ADD_COMPILE_OPTIONS(-Wno-gnu-alignof-expression)
+		ADD_COMPILE_OPTIONS(-fopenmp)
+		ADD_COMPILE_OPTIONS(-Wno-switch)
+	ELSE()
+		ADD_COMPILE_OPTIONS(-fexpensive-optimizations)
+		ADD_COMPILE_OPTIONS(-fopenmp-simd)
+	ENDIF()
+	ADD_COMPILE_OPTIONS(-ftree-vectorize)
+	ADD_COMPILE_OPTIONS(-ffunction-sections)
+	ADD_COMPILE_OPTIONS(-fdata-sections)
+	ADD_COMPILE_OPTIONS(-Wuninitialized)
+	ADD_COMPILE_OPTIONS(-Wsign-compare)
+	ADD_COMPILE_OPTIONS(-Wunused-function)
+	ADD_COMPILE_OPTIONS(-Wunused-variable)
+	ADD_COMPILE_OPTIONS(-Wreturn-type)
+	ADD_COMPILE_OPTIONS(-fno-strict-aliasing)
+	ADD_LINK_OPTIONS(-Wl,--gc-sections)
+	IF(CMAKE_BUILD_TYPE MATCHES "MinSizeRel")
+		ADD_COMPILE_OPTIONS(-Os)
+		ADD_LINK_OPTIONS(-Wl,-s)
+	ELSEIF(CMAKE_BUILD_TYPE MATCHES "Debug")
+		ADD_COMPILE_OPTIONS(-g3)
+	ELSEIF(CMAKE_BUILD_TYPE MATCHES "Release")
+		ADD_COMPILE_OPTIONS(-O3)
+		ADD_LINK_OPTIONS(-Wl,-s)
+	ELSEIF(CMAKE_BUILD_TYPE MATCHES "RelWithDebInfo")
+		ADD_COMPILE_OPTIONS(-g)
+		ADD_COMPILE_OPTIONS(-O3)
+	ELSE()
+		MESSAGE(EXIT "Unknown build type!")
+	ENDIF()
+	# Win32 specific Compiler Flags
+	IF(WIN32)
+		ADD_COMPILE_DEFINITIONS(_WINDOWS)
+		ADD_COMPILE_DEFINITIONS(_WIN32)
+		ADD_COMPILE_DEFINITIONS(_STDCALL_SUPPORTED)
+		ADD_COMPILE_DEFINITIONS(_M_IX86)
+		ADD_COMPILE_DEFINITIONS(XML_LIBRARY)
+		ADD_COMPILE_DEFINITIONS(_LIB)
+		ADD_COMPILE_DEFINITIONS(CURL_STATICLIB)
+	ENDIF()
+ELSEIF(CMAKE_CXX_COMPILER_FRONTEND_VARIANT MATCHES "MSVC")
 	# Sets the flags MT/ MTd correctly.
 	SET(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
@@ -69,37 +188,23 @@ IF(MSVC)
 
 	SET(MEGAGLEST_DATA_INSTALL_PATH "${CMAKE_INSTALL_PREFIX}/" CACHE STRING "The installation path for data files ${COMMON_INFO_ABOUT_PATH}")
 	SET(MEGAGLEST_INI_INSTALL_PATH "${MEGAGLEST_DATA_INSTALL_PATH}" CACHE STRING "Install path for ini files")
-
-	INCLUDE(FindPkgConfig)
+ELSE()
+	MESSAGE(EXIT "No supported compiler frontend detected!")
 ENDIF()
+MESSAGE(STATUS "=====================================================================")
 
-# add additional CMake modules
-MESSAGE(STATUS "CMAKE_SOURCE_DIR = ${CMAKE_SOURCE_DIR}")
-list(APPEND CMAKE_MODULE_PATH ${CMAKE_SOURCE_DIR}/mk/cmake/Modules)
-IF(CMAKE_BUILD_TYPE)
-	MESSAGE(STATUS "Build type for this compile will be: ${CMAKE_BUILD_TYPE}")
-ENDIF()
-IF ("${CMAKE_CXX_COMPILER_ID}" MATCHES "(Apple)?Clang")
-    SET(CMAKE_COMPILER_IS_GNUCXX "YES")
-#        ADD_DEFINITIONS("-Qunused-arguments -Wno-switch")
-    ADD_DEFINITIONS("-Wno-switch")
-ENDIF()
+if(NOT CMAKE_C_COMPILER_LAUNCHER)
+    find_program(CCACHE_PROGRAM ccache)
+    if(CCACHE_PROGRAM)
+        set(CMAKE_C_COMPILER_LAUNCHER ${CCACHE_PROGRAM} CACHE STRING "C Compiler Launcher" FORCE)
+        set(CMAKE_CXX_COMPILER_LAUNCHER ${CCACHE_PROGRAM} CACHE STRING "CXX Compiler Launcher" FORCE)
+        message("ccache found and it will be used for compiling")
+    else()
+        message("ccache not found")
+    endif()
+endif()
 
-OPTION(BUILD_MEGAGLEST_MODEL_IMPORT_EXPORT_TOOLS "Build model import/export tools" ON)
-OPTION(BUILD_MEGAGLEST_MODEL_VIEWER "Build model viewer" ON)
-OPTION(BUILD_MEGAGLEST_MAP_EDITOR "Build map editor" ON)
-OPTION(BUILD_MEGAGLEST "Build MegaGlest" ON)
-OPTION(BUILD_MEGAGLEST_TESTS "Build MegaGlest Unit Tests" OFF)
-OPTION(INCLUDE_DATA "Include Game Data in build. If true but no data present, data will be skipped." ON)
-OPTION(WANT_SINGLE_INSTALL_DIRECTORY "Use single install directory for everything. It is useful for example for MacOS cpack bundles." OFF)
-OPTION(WANT_APPIMAGE "Enable AppImage compatibility" ON)
-OPTION(WANT_STATIC_LIBS "Builds as many static libs as possible." OFF)
-OPTION(WANT_USE_OpenSSL "Use libOpenSSL during CURL linking." ON)
-OPTION(WANT_USE_FriBiDi "Enable libFriBIDi support." ON)
-OPTION(WANT_USE_GoogleBreakpad "Enable GoogleBreakpad support." ON)
-OPTION(WANT_USE_STREFLOP "Use the library streflop." ON)
-OPTION(WANT_USE_XercesC "Enable libXercesC support." OFF)
-
+INCLUDE(FindPkgConfig)
 FIND_PROGRAM(HELP2MAN "help2man")
 
 set(XVFB_EXEC "")
@@ -112,7 +217,6 @@ MARK_AS_ADVANCED(HELP2MAN XVFB_RUN)
 
 include(${CMAKE_SOURCE_DIR}/mk/cmake/Modules/SpecialMacros.cmake)
 include(${CMAKE_SOURCE_DIR}/mk/cmake/Modules/ReqVersAndStaticConf.cmake)
-MESSAGE(STATUS "=====================================================================")
 
 SET(PKG_NAME "megaglest")
 # read version
@@ -145,66 +249,6 @@ FOREACH(ver_var VER_MAJOR;VER_MINOR;VER_PATCH;MEGAGLEST_VERSION)
 	STRING(REGEX REPLACE "[ \t]" "" "${ver_var}" "${${ver_var}}")
 ENDFOREACH()
 MESSAGE(STATUS "Detected MegaGlest Version is [v${MEGAGLEST_VERSION}] ")
-
-IF(NOT MSVC)
-	SET(PIC_FLAG "${PIC_FLAG} -fPIC")
-	IF(WANT_STATIC_LIBS AND "${CMAKE_SIZEOF_VOID_P}" EQUAL "8")
-		# CMAKE_SIZEOF_VOID_P=8 => 64bit
-		ADD_DEFINITIONS("${PIC_FLAG}")
-	ENDIF()
-ENDIF()
-
-## Compiler flags, CPACK configuration and other Apple specific code.
-IF(APPLE)
-	include(${PROJECT_SOURCE_DIR}/mk/macos/CMakeLists.txt)
-ENDIF(APPLE)
-
-IF(CMAKE_COMPILER_IS_GNUCXX OR MINGW OR MSVC)
-    IF ("${CMAKE_CXX_COMPILER_ID}" MATCHES "(Apple)?Clang")
-        MESSAGE(STATUS "Detected CLANG Compiler...")
-	ELSEIF(CMAKE_COMPILER_IS_GNUCXX)
-		MESSAGE(STATUS "Detected GNUC Compiler...")
-	ELSEIF(MINGW)
-		MESSAGE(STATUS "Detected MINGW Compiler...")
-	ELSEIF(MSVC)
-		MESSAGE(STATUS "Detected VS target for building with msbuild...")
-	ENDIF()
-
-	IF(NOT WANT_APPIMAGE)
-		MESSAGE(STATUS "**Disable appimage code.")
-		ADD_DEFINITIONS(-DNO_APPIMAGE)
-	ELSEIF((NOT INCLUDE_DATA OR NOT EXISTS "${PROJECT_SOURCE_DIR}/data/glest_game/CMakeLists.txt") AND "${CMAKE_SYSTEM_NAME}" STREQUAL "Linux")
-		MESSAGE(STATUS "**AppImage compatiblity + nodata wanted. Adding flag \"APPIMAGE_NODATA\".")
-		ADD_DEFINITIONS(-DAPPIMAGE_NODATA)
-	ENDIF()
-
-    # Common generic GNU type compiler options that work with all generic GCC compatible compilers
-	IF(NOT MSVC)
-    	ADD_DEFINITIONS("-Wuninitialized -Wsign-compare -Wunused-function -Wunused-variable -Wreturn-type -fno-strict-aliasing")
-	ENDIF()
-
-	# For gcc warning options see: http://gcc.gnu.org/onlinedocs/gcc/Warning-Options.html
-	IF(NOT WIN32)
-		# For tons of verbose warnings add: -Wall
-#		ADD_DEFINITIONS("-Wreturn-type -fno-strict-aliasing -frounding-math  -fsignaling-nans -mfpmath=sse -msse -rdynamic")
-#		ADD_DEFINITIONS("-Wuninitialized -Wsign-compare -Wunused-function -Wunused-variable -Wreturn-type -fno-strict-aliasing -frounding-math  -fsignaling-nans -rdynamic")
-	ELSE()
-#		ADD_DEFINITIONS("-Wreturn-type -fno-strict-aliasing -frounding-math  -fsignaling-nans -mfpmath=sse -msse -DUNICODE")
-#		ADD_DEFINITIONS("-Wuninitialized -Wsign-compare -Wunused-function -Wunused-variable -Wreturn-type -fno-strict-aliasing -frounding-math  -fsignaling-nans -DUNICODE")
-        ADD_DEFINITIONS("-DUNICODE")
-	ENDIF()
-
-if(DEFINED ENV{CFLAGS})
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} $ENV{CFLAGS}")
-endif()
-
-if(DEFINED ENV{CXXFLAGS})
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} $ENV{CXXFLAGS}")
-endif()
-
-# Include the necessary modules to check compiler flags
-include(CheckCXXCompilerFlag)
-include(CheckCCompilerFlag)
 
 # Define your extra flags in a list
 set(EXTRA_FLAGS
@@ -270,30 +314,31 @@ endforeach()
         special_check_for_sse( ${FORCE_MAX_SSE_LEVEL} )
     ENDIF()
 
-	IF(WANT_USE_STREFLOP)
-		ADD_DEFINITIONS("-DUSE_STREFLOP -DSTREFLOP_RANDOM_GEN_SIZE=32 -DLIBM_COMPILING_FLT32 -DN_SPECIALIZED=32")
+    IF(WANT_USE_STREFLOP)
+	    ADD_COMPILE_DEFINITIONS(USE_STREFLOP)
+	    ADD_COMPILE_DEFINITIONS(STREFLOP_RANDOM_GEN_SIZE=32)
+	    ADD_COMPILE_DEFINITIONS(LIBM_COMPILING_FLT32)
+	    ADD_COMPILE_DEFINITIONS(N_SPECIALIZED=32)
 
-        IF(HAS_SSE_EXTENSIONS AND NOT ${FORCE_MAX_SSE_LEVEL} MATCHES "0" AND NOT FORCE_STREFLOP_SOFTWRAPPER)
-            ADD_DEFINITIONS("-DSTREFLOP_SSE")
-            MESSAGE(STATUS "*NOTE: using SSE for STREFLOP.")
-        ELSE()
-            IF(NOT FORCE_STREFLOP_SOFTWRAPPER)
-                special_check_for_x87()
-            ENDIF()
+	    IF(HAS_SSE_EXTENSIONS AND NOT ${FORCE_MAX_SSE_LEVEL} MATCHES "0" AND NOT FORCE_STREFLOP_SOFTWRAPPER)
+		    ADD_COMPILE_DEFINITIONS(STREFLOP_SSE)
+		    MESSAGE(STATUS "*NOTE: using SSE for STREFLOP.")
+	    ELSE()
+		    IF(NOT FORCE_STREFLOP_SOFTWRAPPER)
+			    special_check_for_x87()
+		    ENDIF()
 
-            IF(HAS_X87_SUPPORT AND NOT FORCE_STREFLOP_SOFTWRAPPER)
-                ADD_DEFINITIONS("-DSTREFLOP_X87")
-                MESSAGE(STATUS "*NOTE: using X87 for STREFLOP.")
-            ELSE()
-                ADD_DEFINITIONS("-DSTREFLOP_SOFT")
-                MESSAGE(STATUS "*NOTE: using SOFT emulation for STREFLOP.")
-            ENDIF()
-        ENDIF()
-	ELSE()
-		MESSAGE(STATUS "*WARNING: Disabled use of STREFLOP! Out of synchs may occur")
-	ENDIF()
-
-	include(CheckCXXSourceRuns)
+		    IF(HAS_X87_SUPPORT AND NOT FORCE_STREFLOP_SOFTWRAPPER)
+			    ADD_COMPILE_DEFINITIONS(STREFLOP_X87)
+			    MESSAGE(STATUS "*NOTE: using X87 for STREFLOP.")
+		    ELSE()
+			    ADD_COMPILE_DEFINITIONS(STREFLOP_SOFT)
+			    MESSAGE(STATUS "*NOTE: using SOFT emulation for STREFLOP.")
+		    ENDIF()
+	    ENDIF()
+    ELSE()
+	    MESSAGE(STATUS "*WARNING: Disabled use of STREFLOP! Out of synchs may occur")
+    ENDIF()
 
 	check_cxx_source_runs("
 	#include <execinfo.h>
@@ -308,29 +353,11 @@ size_t stack_depth = backtrace(stack_addrs, max_depth);
 
 	IF(HAS_GCC_BACKTRACE)
 		message(STATUS "Found GCC backtrace lib, will support backtraces")
-		ADD_DEFINITIONS(-DHAS_GCC_BACKTRACE)
+		ADD_COMPILE_DEFINITIONS(HAS_GCC_BACKTRACE)
 	ELSE()
 		message(STATUS "**WARNING DID NOT Find GCC backtrace lib")
 	ENDIF()
 
-	IF(NOT MSVC)
-		# Debug compiler flags
-		SET(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -g3")
-
-		# Release compiler flags
-		SET(CMAKE_CXX_FLAGS_RELEASE "-O3 ${CMAKE_CXX_FLAGS_RELEASE} -O3 ")
-		IF(NOT CMAKE_GENERATOR STREQUAL Xcode)
-			SET(CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS_RELEASE} -s")  ## Strip binary
-		ENDIF()
-
-		# Release with debug info compiler flags
-		SET(CMAKE_CXX_FLAGS_RELWITHDEBINFO "-O3 ${CMAKE_CXX_FLAGS_RELWITHDEBINFO} -g -O3 ")
-
-		# Release minimum size compiler flags
-		IF(NOT CMAKE_GENERATOR STREQUAL Xcode)
-			SET(CMAKE_EXE_LINKER_FLAGS_MINSIZEREL "${CMAKE_EXE_LINKER_FLAGS_MINSIZEREL} -s")  ## Strip binary
-		ENDIF()
-	ENDIF()
 
     # see if this fixes compile issue for tomreyn: libpthread.so.0: error adding symbols: DSO missing from command line
     IF(UNIX)
@@ -403,27 +430,7 @@ size_t stack_depth = backtrace(stack_addrs, max_depth);
 
 	message(STATUS "CMAKE_CXX_FLAGS_${MG_BUILD_TYPE}: ${CMAKE_CXX_FLAGS_${MG_BUILD_TYPE}}")
 
-	# Win32 specific Compiler Flags
-	IF(WIN32 AND NOT MSVC)
-		ADD_DEFINITIONS("-D_WINDOWS -D_WIN32 -D_STDCALL_SUPPORTED -D_M_IX86 -DXML_LIBRARY -D_LIB -DCURL_STATICLIB")
-	ENDIF()
-ENDIF()
 
-IF(UNIX AND NOT "${CMAKE_SYSTEM_NAME}" STREQUAL "Linux")
-	OPTION(WANT_DEPRECATION_WARNINGS "Want to see warnings related with deprecated code parts." OFF)
-	# We don't wanna see bug reports with deprecation warnings from OSes where game isn't
-	# actively developed, and where usually those warnings can make "make log" completely unreadable.
-	# Main targets are: bsd and macos
-
-	MARK_AS_ADVANCED(CLEAR wxWidgets_CONFIG_EXECUTABLE)
-	# This variable may be sometimes necessary to set manually.
-ELSE()
-	OPTION(WANT_DEPRECATION_WARNINGS "Want to see warnings related with deprecated code parts." ON)
-ENDIF()
-IF(NOT WANT_DEPRECATION_WARNINGS)
-	ADD_DEFINITIONS(-Wno-deprecated -Wno-deprecated-declarations)
-ENDIF()
-MARK_AS_ADVANCED(WANT_DEPRECATION_WARNINGS)
 
 IF(NOT MG_CMAKE_INSTALL_PREFIX AND NOT CMAKE_INSTALL_PREFIX STREQUAL "")
 	SET(MG_CMAKE_INSTALL_PREFIX "${CMAKE_INSTALL_PREFIX}")
@@ -479,9 +486,6 @@ ENDIF()
 #get_directory_property( DirDefs COMPILE_DEFINITIONS )
 #MESSAGE(STATUS ">>>> NOTICE Compiler definitions used: ${DirDefs}")
 #MESSAGE(STATUS "END of compile defs...")
-IF ("${CMAKE_CXX_COMPILER_ID}" MATCHES "(Apple)?Clang")
-    MESSAGE(WARNING ">> CLANG is NOT currently compatible as it does not support the following essential GCC compiler settings: -frounding-math -fsignaling-nans")
-ENDIF()
 
 IF(NOT DEFINED CPACK_GENERATOR)
 	SET(CPACK_GENERATOR "DEB")
